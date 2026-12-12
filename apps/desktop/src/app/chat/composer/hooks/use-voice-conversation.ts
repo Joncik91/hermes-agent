@@ -32,7 +32,7 @@ import { useComposerScope } from '../scope'
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
 import { type ConversationListener, createConversationListener, type ListenTake } from './voice-conversation-listener'
-import { owedNothing, takeOwedWords, waitsForUnheardAnswer } from './voice-conversation-owed'
+import { answerWaitsForUser, owedNothing, takeOwedWords, waitsForUnheardAnswer } from './voice-conversation-owed'
 import { boundVoiceResponse, feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
@@ -895,7 +895,9 @@ export function useVoiceConversation({
         const answer = pendingResponse()
         const awaiting = awaitingSpokenResponseRef.current
 
-        if (!live() || !waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, trippedMidTurn })) {
+        const readsAloud = $autoSpeakReplies.get()
+
+        if (!live() || !waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, readsAloud, trippedMidTurn })) {
           return !live()
         }
 
@@ -1692,6 +1694,14 @@ export function useVoiceConversation({
 
       const response = pendingResponse()
 
+      // The user is still talking: the answer waits for their words (answerWaitsForUser). The
+      // capture's end moves the status, which runs this effect again.
+      const talking = { capturing: bargeCapturePendingRef.current, transcribing: status === 'transcribing' }
+
+      if (response && answerWaitsForUser({ ...talking, readsAloud: $autoSpeakReplies.get() })) {
+        return
+      }
+
       // "Read replies aloud" off (#44263): Voice Chat is STT-only — the reply
       // stays text on screen, the loop consumes it and re-arms the mic for
       // the next turn without ever starting TTS.
@@ -1703,14 +1713,6 @@ export function useVoiceConversation({
         pendingStartRef.current = true
         setStatus('idle')
 
-        return
-      }
-
-      // The user is still talking (a barge capture is open): the reply waits for their words.
-      // Started under them, its playback makes echo cancellation mute the rest of the sentence,
-      // so the capture hears a pause and ends on a fragment ("Actually, swap"). The capture's
-      // end moves the status, which runs this effect again.
-      if (response && bargeCapturePendingRef.current) {
         return
       }
 
